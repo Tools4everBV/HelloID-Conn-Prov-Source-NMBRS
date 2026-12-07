@@ -1,10 +1,10 @@
-
 ########################################################################
 # HelloID-Conn-Prov-Source-NMBRS-Persons
 ########################################################################
 
 # Initialize default value's
 $config = $Configuration | ConvertFrom-Json
+$includePrivateData = "$($config.IncludePrivateData)" -eq 'true'
 
 #region functions
 function Get-AuthToken {
@@ -14,9 +14,9 @@ function Get-AuthToken {
     $refreshToken = $null
 
     if ([System.IO.File]::Exists($config.RefreshTokenSaveFile)) {
-        $savedRefreshToken = Get-Content -Path $config.RefreshTokenSaveFile -Raw
+        $savedRefreshToken = "$(Get-Content -Path $config.RefreshTokenSaveFile -Raw)".Trim()
         try {
-            $secureRefreshToken = ConvertTo-SecureString -String $savedRefreshToken
+            $secureRefreshToken = ConvertTo-SecureString -String $savedRefreshToken -ErrorAction Stop
             $refreshToken = (New-Object System.Net.NetworkCredential('', $secureRefreshToken)).Password
         }
         catch {
@@ -85,7 +85,11 @@ function Get-CompanyList {
             throw  "Total pages is greater than 10000, stopping to avoid infinite loop"
         }
         foreach ($CompanyInfoItem in $Response.data) {
-            $companyList.add($CompanyInfoItem.name, $CompanyInfoItem)
+            if ($companyList.ContainsKey($CompanyInfoItem.name)) {
+                Write-Information "Duplicate company name [$($CompanyInfoItem.name)]: only company [$($companyList[$CompanyInfoItem.name].companyId)] is used, company [$($CompanyInfoItem.companyId)] is skipped"
+                continue
+            }
+            $companyList[$CompanyInfoItem.name] = $CompanyInfoItem
         } 
         $uri = $Response.pagination.NextPage
         $pageNumber++                
@@ -247,11 +251,15 @@ function Get-EmployeeListbyCompany {
         }
         foreach ($PersonalInfoItem in $Response.data) {
             $tmpEmployee = Get-Employee -EmployeeID $PersonalInfoItem.EmployeeID
-            $employeeList.add($PersonalInfoItem.EmployeeID, $tmpEmployee)
-            if (-not [string]::IsNullOrEmpty($tmpEmployee.PersonalInfo.ContactInfo.businessEmail)) {
-                $employeeEmailLookupList.add($tmpEmployee.PersonalInfo.ContactInfo.businessEmail , $PersonalInfoItem.EmployeeID)
+            $businessEmail = $tmpEmployee.PersonalInfo.ContactInfo.businessEmail
+
+            $employeeList[$PersonalInfoItem.EmployeeID] = $tmpEmployee
+
+            # Lookup on business email to find the manager; the first employee with an email address is used
+            if (-not [string]::IsNullOrEmpty($businessEmail) -and -not $employeeEmailLookupList.ContainsKey($businessEmail)) {
+                $employeeEmailLookupList[$businessEmail] = $PersonalInfoItem.EmployeeID
             }
-        } 
+        }
         $uri = $Response.pagination.NextPage
         $pageNumber++                
     } while ($pageNumber -le $Response.pagination.TotalPages -and [string]::IsNullOrEmpty($uri) -eq $false)   
@@ -379,9 +387,6 @@ try {
     Start-Sleep -Seconds 30       # Wait for 30 seconds before retrieving the auth token, to ensure any previous token requests by the departments script have been processed
     $apiToken = Get-AuthToken    
     
-    if ([string]::IsNullOrEmpty($config.CompanyName)) {  
-        throw "CompanyName configuration is missing or empty"
-    }
     if ([string]::IsNullOrEmpty($config.DebtorName)) {  
         throw "DebtorName configuration is missing or empty"
     }
@@ -390,8 +395,18 @@ try {
         
     $ManagerEmailDepartmentsList = Get-ManagerEmailDepartmentsList      
 
-    $CompanyList = Get-CompanyList 
-    foreach ($companyName in $config.CompanyName.Split(',')) {
+    $CompanyList = Get-CompanyList
+
+    # CompanyName is optional: when empty, the employees of all available companies are retrieved
+    if ([string]::IsNullOrWhiteSpace($config.CompanyName)) {
+        $companyNames = @($CompanyList.Keys | Sort-Object)
+        Write-Information "CompanyName is empty: retrieving the employees of all [$($companyNames.Count)] available companies"
+    }
+    else {
+        $companyNames = @($config.CompanyName.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    }
+
+    foreach ($companyName in $companyNames) {
         
         ## Retrieve all the global lists
         [hashtable]$EmployeeList = @{}
@@ -456,13 +471,11 @@ try {
                 Name           = $tmpEmployee.manager.lastName
                 Number         = $tmpEmployee.manager.number
                 ID             = $tmpEmployee.manager.managerID
-                EmployeeNumber = $companyId + "_" + $ManagerEmployeeNumber
-                EmployeeID     = $ManagerEmployeeID 
+                EmployeeNumber = $ManagerEmployeeID
+                EmployeeID     = "$ManagerEmployeeNumber"
+            }
 
-            }
-            if ([string]::IsNullOrEmpty($ManagerEmployeeNumber)) {
-                $currentManager.EmployeeNumber = ""
-            }
+          
 
             # Retrieve the current cost centers for the employee based on the current period and the latest creation date
             # select the cost center with the highest percentage among the current period's cost centers
@@ -540,18 +553,14 @@ try {
             if ($Contracts.Count -gt 0) {
                 $curPerson = @{            
               
-                    BurgerlijkeStaat       = $tmpEmployee.PersonalInfo.partnerInfo.maritalStatus   # for backwards compatibility
-                    Birthday               = $tmpEmployee.PersonalInfo.birthInfo.birthdate
                     Contracts              = @() + $Contracts
-                    CountryOfBirthISOCode  = $tmpEmployee.PersonalInfo.birthInfo.birthCountry.codeISO
                     CompanyName            = $companyName
                     CompanyId              = $companyId
                     DebtorId               = $debtorId
                     CreationDate           = $tmpEmployee.PersonalInfo.createdAt
-                    EmployeeId             = $Employeekey
-                    EmployeeNumber         = $companyId + "_" + $tmpEmployee.PersonalInfo.basicInfo.employeeNumber           
-                    EmployeeTypeId         = $tmpEmployee.PersonalInfo.basicInfo.employeeType 
-                    EmailPrivate           = $tmpEmployee.PersonalInfo.contactInfo.privateEmail
+                    EmployeeId             = "$($tmpEmployee.PersonalInfo.basicInfo.employeeNumber)"
+                    EmployeeNumber         = $Employeekey
+                    EmployeeTypeId         = $tmpEmployee.PersonalInfo.basicInfo.employeeType
                     EmailWork              = $tmpEmployee.PersonalInfo.contactInfo.businessEmail
                     FirstName              = $tmpEmployee.PersonalInfo.basicInfo.firstName
                     FirstNameInFull        = $tmpEmployee.PersonalInfo.basicInfo.firstNameInFull
@@ -559,20 +568,24 @@ try {
                     Initials               = $tmpEmployee.PersonalInfo.basicInfo.initials
                     LastName               = $tmpEmployee.PersonalInfo.basicInfo.lastName
                     NaamStelling           = "$($tmpEmployee.PersonalInfo.partnerInfo.ascription.Code)"
-                    NickName               = $tmpEmployee.PersonalInfo.basicInfo.firstName   
-                    MaritalStatus          = $tmpEmployee.PersonalInfo.basicInfo.maritalStatus
+                    NickName               = $tmpEmployee.PersonalInfo.basicInfo.firstName
                     NMBRSDisplayName       = "$($tmpEmployee.PersonalInfo.basicInfo.firstName) $($tmpEmployee.PersonalInfo.basicInfo.prefix) $($tmpEmployee.PersonalInfo.basicInfo.lastName)"
                     PartnerLastName        = $tmpEmployee.PersonalInfo.partnerInfo.partnerName
                     PartnerPrefix          = $tmpEmployee.PersonalInfo.partnerInfo.partnerPrefix 
                     Prefix                 = $tmpEmployee.PersonalInfo.basicInfo.prefix  
                     #   StartPeriod        = ""
                     #   StartYear         =  ""                        
-                    TelephoneMobilePrivate = $tmpEmployee.PersonalInfo.contactInfo.privateMobilePhone               
                     TelephoneMobileWork    = $tmpEmployee.PersonalInfo.contactInfo.businessMobilePhone
                     TelephoneWork          = $tmpEmployee.PersonalInfo.contactInfo.businessPhone
                     Title                  = ""
-                    TitleAfter             = ""          
-            
+                    TitleAfter             = ""
+
+                }
+
+                # Private data is only added when the IncludePrivateData toggle is enabled
+                if ($includePrivateData) {
+                    $curPerson['BirthDate'] = $tmpEmployee.PersonalInfo.birthInfo.birthdate
+                    $curPerson['EmailPrivate'] = $tmpEmployee.PersonalInfo.contactInfo.privateEmail
                 }
                 $curPerson | Add-Member -NotePropertyMembers @{ ExternalId = $curPerson.EmployeeID } -Force
                 $curPerson | Add-Member -NotePropertyMembers @{ DisplayName = $curPerson.NMBRSDisplayName } -Force
@@ -607,11 +620,11 @@ try {
             $CurPerson | Add-Member -NotePropertyMembers @{ ManagerOfIds = $ManagerOfId } -Force
             $CurPerson | Add-Member -NotePropertyMembers @{ ManagerOfCodes = $ManagerOfCode } -Force
             $CurPerson | Add-Member -NotePropertyMembers @{ ManagerOfNames = $ManagerOfName } -Force
-            Write-Output $CurPerson | ConvertTo-Json -Depth 10           
+
+            Write-Output ($curPerson | ConvertTo-Json -Depth 10)
             }
         }
-    }          
-  
+    }
 }
 catch {
     $ex = $PSItem

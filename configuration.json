@@ -9,7 +9,7 @@
       "required": true
     }
   },
-   {
+  {
     "key": "TokenUrl",
     "type": "input",
     "defaultValue": "https://identityservice.nmbrs.com/connect/token",
@@ -60,7 +60,6 @@
       "required": true
     }
   },
-
   {
     "key": "RefreshToken",
     "type": "input",
@@ -72,7 +71,7 @@
       "required": true
     }
   },
-   {
+  {
     "key": "RefreshTokenSaveFile",
     "type": "input",
     "defaultValue": "",
@@ -81,15 +80,15 @@
       "description": "The file path to the file where the refresh token will be saved.",
       "required": true
     }
-  },  
+  },
   {
     "key": "CompanyName",
     "type": "input",
     "defaultValue": "",
     "templateOptions": {
       "label": "CompanyName",
-      "description": "The companyNames for which the employees will be imported",
-      "required": true
+      "description": "The companyNames for which the employees will be imported, leave empty to get all the company's",
+      "required": false
     }
   },
   {
@@ -110,6 +109,16 @@
       "label": "End date threshold",
       "description": "The amount of days a contract must be in the past before being excluded from the imported data",
       "required": true
+    }
+  },
+  {
+    "key": "IncludePrivateData",
+    "type": "checkbox",
+    "defaultValue": false,
+    "templateOptions": {
+      "label": "Include private data",
+      "description": "When toggled, the private data BirthDate and EmailPrivate will be imported",
+      "required": false
     }
   },
   {
