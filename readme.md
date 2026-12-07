@@ -19,6 +19,7 @@
     - [Prerequisites](#prerequisites)
     - [Obtaining API Credentials](#obtaining-api-credentials)
     - [Setup the connector](#setup-the-connector)
+    - [Generate the initial refresh token](#generate-the-initial-refresh-token)
   - [Remarks](#remarks)
   - [Development resources](#development-resources)
     - [API endpoints](#api-endpoints)
@@ -43,11 +44,12 @@ The following settings are required to connect to the API.
 | ClientId             | The client ID to connect to the API                                                                                                                                                                                                                                                             | Yes       |
 | ClientSecret         | The client secret to connect to the API                                                                                                                                                                                                                                                         | Yes       |
 | SubscriptionKey      | The subscription ID to connect to the API                                                                                                                                                                                                                                                       | Yes       |
-| RefreshToken         | The refresh token to connect to the API. You can generate an initial refresh token by executing the `GetRefreshKeyFromAuthorisationCode.ps1` script and following the instructions to obtain the authorization code. Copy the resulting refresh token and save it in the HelloId Configuration. | Yes       |
+| RefreshToken         | The initial refresh token to connect to the API. See [Generate the initial refresh token](#generate-the-initial-refresh-token).                                                                                                                                                                 | Yes       |
 | RefreshTokenSaveFile | The file path where the subsequent refresh token will be saved                                                                                                                                                                                                                                  | Yes       |
-| CompanyName          | comma separated list of the name(s) of the company /companies to retrieve employees for                                                                                                                                                                                                         | Yes       |
+| CompanyName          | comma separated list of the name(s) of the company /companies to retrieve employees for. Leave empty to retrieve the employees of all available companies                                                                                                                                       | No        |
 | DebtorName           | comma separated list of the name(s) of the debtor /debtors to retrieve departments for                                                                                                                                                                                                          | Yes       |
 | EndDateThreshold     | The number of days after end date for which contracts (employments) will be retrieved                                                                                                                                                                                                           | Yes       |
+| IncludePrivateData   | When toggled, the private data `BirthDate` and `EmailPrivate` are imported. Default off                                                                                                                                                                                                         | No        |
 | proxyAddress         | The addres of the proxy                                                                                                                                                                                                                                                                         | No        |
 | IsDebug              | When toggled, debug logging will be displayed                                                                                                                                                                                                                                                   |
 
@@ -72,13 +74,34 @@ In the same partner portal, you will also need to register a subscription to acc
 - Provide the Company name(s) and debtorname(s) from your Nmbrs payroll environment from which you want to import the employees and department. (select Instellingen > beheer > bedrijven beheer). There may be no separate debtors listed, in which case use the company name as the debtor name also.
 - specify the path to the file where the active refresh token will be saved: **RefreshTokenSaveFile**. This file will be used by the connector to store and retrieve the refresh token for API authentication. 
 
-- Generate an initial refresh token by customizing and executing the **GetRefreshKeyFromAuthorisationCode.ps1** example script after following the instructions therein to obtain the authorization code. Copy the resulting refresh token and save it in the HelloId Configuration. Take care to execute this step securely and avoid exposing the client secret or refresh token.
+- Generate an initial refresh token as described in [Generate the initial refresh token](#generate-the-initial-refresh-token) and save it in the **Initial RefreshToken** field of the HelloID configuration.
 
-- Make sure that you do not use the refresh token obtained in this step manually outside of the HelloId connector. NMBRS invalidates and regenerates a new one after each use.  
- 
-- After the connector has been configured and executed for the first time, it will automatically manage the refresh token and access token for subsequent API authentication. 
+- After the connector has been configured and executed successfully, it will automatically manage the refresh token and access token for subsequent API authentication.
 
-- If for some reason the refresh token becomes invalid or expired, Delete the old tokenfile from the location specified by the **RefreshTokenSaveFile** configuration and manually generate a new one using the **GetRefreshKeyFromAuthorisationCode.ps1** script and replace the old refresh token in the HelloId configuration with the newly obtained one. If you do not have delete rights, specify a new location for the refresh token file also. 
+### Generate the initial refresh token
+
+The connector needs an initial refresh token. You create it once with the **GetRefreshTokenFromAuthorisationCode.ps1** script. Do this on a secure machine and do not expose the client secret or refresh token.
+
+1. Open the following URL in a browser. Replace `<CLIENT_ID>` with the Client ID of the app definition and `<RANDOM_GUID>` with any GUID. The redirect URI must be the same as the one set in the app definition.
+
+   ```
+   https://identityservice.nmbrs.com/connect/authorize?client_id=<CLIENT_ID>&state=<RANDOM_GUID>&scope=offline_access company.info.read employee.info.read employee.employment.read employee.payment.read debtor.info.read employee.orgstructure.read&response_type=code&redirect_uri=http://localhost:8080
+   ```
+
+2. Log in with an Nmbrs account that has access to the payroll environment and give consent.
+3. The browser is redirected to `http://localhost:8080` and shows a "not found" error. This is expected. Copy the value of the `code` parameter from the address bar. The code is valid for a short time only and can be used once.
+4. Open **GetRefreshTokenFromAuthorisationCode.ps1**, fill in `$clientId`, `$clientSecret` and `$code`, and run the script. It returns the refresh token.
+5. Paste the refresh token in the **Initial RefreshToken** field of the connector configuration in HelloID.
+6. Do not use this refresh token anywhere else. Nmbrs invalidates a refresh token after each use and returns a new one.
+
+> [!IMPORTANT]
+> Generating the refresh token usually only works the **second** time. The first time, the script returns an error that the token could not be retrieved. Repeat steps 1 to 4 with a new authorization code: the second attempt returns the refresh token.
+
+If the refresh token becomes invalid or expired:
+
+1. Delete the token file at the location set in **RefreshTokenSaveFile**. If you do not have delete rights, set a new location in **RefreshTokenSaveFile** instead.
+2. Generate a new initial refresh token with the steps above and replace the old one in the HelloID configuration.
+3. Run the import.
 
 ## Remarks
 
@@ -86,8 +109,8 @@ In the same partner portal, you will also need to register a subscription to acc
 
 2. There are currently no failsafe safeguards implemented to prevent the simultaneous execution of the "Persons" and the "Departments" scripts which could potentially lead to race conditions when accessing and updating the refresh token. HelloId is likely to start both scripts concurrently. Therefore there is added a delay to the execution of the persons script to mitigate the risk of such race conditions, but it is not a guaranteed solution. You may need to increase the delay if race conditions are observed.  
 
-3. The ExternalID field of the person contains the EmployeeID (MedewerkerId) of the person. This is the Unique key.  
-4. The EmployeeNumber (MedewerkerNummer) field is populated with a combination of the company ID and the employee number from Nmbrs.
+3. The ExternalId and EmployeeId fields of the person contain the employee number (MedewerkerNummer) from Nmbrs. This is the unique key. The manager of a contract (`CurrentManager.EmployeeID`) uses the same value.
+4. The EmployeeNumber field contains the Nmbrs REST EmployeeId (GUID). Private data (`BirthDate` and `EmailPrivate`) is only imported when **IncludePrivateData** is toggled on.
 5. The current value of the Manager, Costcenter, Department and Function is available. This current value is copied to the appropriate fields of each contract in helloid, but is not related to the specific contract.  (all contracts have the same "current" value for these fields)
 6. Historical information is available for Employments. These are stored as "contracts" in helloid, where the "contracttype" is one of "Employments". 
 7. The Naamstelling field contains the ascription of the person, which is retrieved from the partner information in Nmbrs.
